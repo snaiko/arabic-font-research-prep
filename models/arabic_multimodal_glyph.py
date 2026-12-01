@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import torch
 from torch import nn
+from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
 
 class UnicodeSequenceEncoder(nn.Module):
@@ -28,12 +29,38 @@ class UnicodeSequenceEncoder(nn.Module):
         self.projection = nn.Linear(latent_dim * 2, latent_dim)
 
     def forward(self, token_ids, attention_mask=None):
+        if token_ids.ndim != 2:
+            raise ValueError("token_ids must have shape [batch, sequence]")
         embedded = self.embedding(token_ids)
-        outputs, _ = self.gru(embedded)
         if attention_mask is None:
-            mask = (token_ids != 0).unsqueeze(-1)
+            mask = token_ids != 0
         else:
-            mask = attention_mask.bool().unsqueeze(-1)
+            if attention_mask.shape != token_ids.shape:
+                raise ValueError("attention_mask must match token_ids shape")
+            mask = attention_mask.to(device=token_ids.device, dtype=torch.bool)
+
+        sequence_length = token_ids.size(1)
+        if sequence_length == 0:
+            empty = embedded.new_zeros((token_ids.size(0), self.gru.hidden_size * 2))
+            return self.projection(empty)
+
+        lengths = mask.sum(dim=1)
+        positions = torch.arange(sequence_length, device=token_ids.device).unsqueeze(0)
+        right_padded_mask = positions < lengths.unsqueeze(1)
+        if not torch.equal(mask, right_padded_mask):
+            raise ValueError("attention_mask must describe right-padded sequences")
+
+        packed = pack_padded_sequence(
+            embedded,
+            lengths.clamp_min(1).cpu(),
+            batch_first=True,
+            enforce_sorted=False,
+        )
+        packed_outputs, _ = self.gru(packed)
+        outputs, _ = pad_packed_sequence(
+            packed_outputs, batch_first=True, total_length=sequence_length
+        )
+        mask = mask.unsqueeze(-1)
         pooled = (outputs * mask).sum(1) / mask.sum(1).clamp_min(1)
         return self.projection(pooled)
 
