@@ -8,6 +8,7 @@ except ModuleNotFoundError:
 if torch is not None:
     from models.arabic_multimodal_glyph import (
         ArabicMultimodalGlyphModel,
+        UnicodeSequenceEncoder,
         encode_unicode_batch,
         save_training_checkpoint,
         restore_training_checkpoint,
@@ -121,6 +122,23 @@ class MultimodalModelSmokeTests(unittest.TestCase):
     def test_unicode_encoder_preserves_arabic_codepoints(self):
         ids = encode_unicode_batch(["بَ"], max_length=4)
         self.assertEqual(ids[0, :2].tolist(), [0x628, 0x64E])
+
+
+    def test_unicode_encoder_is_invariant_to_extra_right_padding(self):
+        encoder = UnicodeSequenceEncoder(
+            vocab_size=0x110000, embedding_dim=8, latent_dim=16
+        ).eval()
+        short_ids = encode_unicode_batch(["سلام"], max_length=5)
+        long_ids = encode_unicode_batch(["سلام"], max_length=11)
+        with torch.no_grad():
+            short = encoder(short_ids)
+            long = encoder(long_ids)
+            short_masked = encoder(short_ids, short_ids != 0)
+            long_masked = encoder(long_ids, long_ids != 0)
+        self.assertTrue(torch.allclose(short, long, atol=1e-6, rtol=1e-6))
+        self.assertTrue(
+            torch.allclose(short_masked, long_masked, atol=1e-6, rtol=1e-6)
+        )
 
 
 if __name__ == "__main__":
